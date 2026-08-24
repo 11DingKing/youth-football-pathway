@@ -80,7 +80,7 @@ func (s *Store) GetDisciplineCase(ctx context.Context, id int64) (domain.Discipl
 }
 
 func (s *Store) TransitionDisciplineCase(ctx context.Context, caseID int64, next domain.CaseStatus, resolution string, expectedVersion, actorID int64, now time.Time, audit domain.AuditEvent) (domain.DisciplineCase, error) {
-	err := s.inTxThen(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		item, err := scanCase(tx.QueryRowContext(ctx, `SELECT `+caseColumns+` FROM discipline_cases WHERE id = ?`, caseID))
 		if err != nil {
 			return mapError("find discipline case for transition", err)
@@ -126,8 +126,11 @@ func (s *Store) TransitionDisciplineCase(ctx context.Context, caseID int64, next
 				}
 			}
 		}
-		return nil
-	}, func(tx *sql.Tx) error {
+		// The audit trail and outbox event must commit in the same transaction as
+		// the state mutation. Writing them in a separate transaction (the old
+		// inTxThen pattern) left the case closed, the athlete active, and the
+		// registration confirmed even when this event write failed, so a failing
+		// finalize step polluted state while the API reported an error.
 		audit.ObjectID = caseID
 		if err := insertAudit(ctx, tx, audit); err != nil {
 			return err

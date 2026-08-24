@@ -160,16 +160,6 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return inTx(ctx, s.db, fn)
 }
 
-func (s *Store) inTxThen(ctx context.Context, mutate, finalize func(*sql.Tx) error) error {
-	if err := s.inTx(ctx, mutate); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.inTx(ctx, finalize)
-}
-
 func mapError(operation string, err error) error {
 	if err == nil {
 		return nil
