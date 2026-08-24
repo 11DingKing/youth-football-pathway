@@ -15,7 +15,7 @@ const athleteColumns = `id, center_id, registration_no, full_name, birth_date, s
 
 func (s *Store) CreateAthlete(ctx context.Context, athlete domain.Athlete, review domain.EducationReview, audit domain.AuditEvent) (domain.Athlete, error) {
 	var athleteID int64
-	err := s.inTxThen(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO athletes(
             center_id, registration_no, full_name, birth_date, school_name, guardian_name,
             status, version, created_at, updated_at
@@ -36,8 +36,6 @@ func (s *Store) CreateAthlete(ctx context.Context, athlete domain.Athlete, revie
 		if err != nil {
 			return mapError("insert initial education review", err)
 		}
-		return nil
-	}, func(tx *sql.Tx) error {
 		audit.ObjectID = athleteID
 		if err := insertAudit(ctx, tx, audit); err != nil {
 			return err

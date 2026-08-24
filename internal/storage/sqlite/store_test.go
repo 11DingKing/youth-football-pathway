@@ -145,6 +145,57 @@ func TestAthleteCreationRollsBackOnDuplicateIdentity(t *testing.T) {
 	}
 }
 
+// TestAthleteCreationRollsBackOnFailedAudit simulates the audit write anomaly
+// reported in the field. The first transaction commits the athlete and the
+// initial education review; the finalize step must fail because the audit event
+// references a center that violates the foreign-key constraint. A single
+// transaction must atomically roll back the identity and education records so a
+// retry with the same registration number succeeds instead of returning a
+// duplicate conflict.
+func TestAthleteCreationRollsBackOnFailedAudit(t *testing.T) {
+	store, _ := openStore(t)
+	user := bootstrapUser(t, store)
+	brokenAudit := auditFixture(user, "athlete.register")
+	brokenAudit.CenterID = user.CenterID + 1000 // references a non-existent center
+
+	_, err := store.CreateAthlete(context.Background(), athleteFixture(user.CenterID, "BJ-AUDIT-FAIL"),
+		domain.EducationReview{Term: "2026-autumn", Attendance: 90, Status: domain.EducationPending, CreatedAt: testNow},
+		brokenAudit)
+	if err == nil {
+		t.Fatal("broken audit expected to fail, got nil error")
+	}
+
+	var athletes, reviews, auditEvents, jobs int
+	queries := []struct {
+		query       string
+		destination *int
+	}{
+		{`SELECT COUNT(*) FROM athletes`, &athletes},
+		{`SELECT COUNT(*) FROM education_reviews`, &reviews},
+		{`SELECT COUNT(*) FROM audit_events`, &auditEvents},
+		{`SELECT COUNT(*) FROM outbox_jobs`, &jobs},
+	}
+	for _, query := range queries {
+		if err := store.db.QueryRow(query.query).Scan(query.destination); err != nil {
+			t.Fatalf("count rows: %v", err)
+		}
+	}
+	if athletes != 0 || reviews != 0 || auditEvents != 0 || jobs != 0 {
+		t.Fatalf("failed registration left orphan rows: athletes=%d reviews=%d audit=%d jobs=%d", athletes, reviews, auditEvents, jobs)
+	}
+
+	// Retry with the same registration number after the failed registration.
+	recovered, err := store.CreateAthlete(context.Background(), athleteFixture(user.CenterID, "BJ-AUDIT-FAIL"),
+		domain.EducationReview{Term: "2026-autumn", Attendance: 90, Status: domain.EducationPending, CreatedAt: testNow},
+		auditFixture(user, "athlete.register"))
+	if err != nil {
+		t.Fatalf("retry registration after failed audit: %v", err)
+	}
+	if recovered.ID == 0 || recovered.RegistrationNo != "BJ-AUDIT-FAIL" {
+		t.Fatalf("recovered athlete = %#v", recovered)
+	}
+}
+
 func TestStatePersistsAcrossRestart(t *testing.T) {
 	store, path := openStore(t)
 	user := bootstrapUser(t, store)
