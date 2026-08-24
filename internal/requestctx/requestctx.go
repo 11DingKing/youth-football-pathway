@@ -26,7 +26,3 @@ func Principal(ctx context.Context) (any, bool) {
 	v := ctx.Value(principalKey)
 	return v, v != nil
 }
-
-func ForPersistence(ctx context.Context) context.Context {
-	return context.WithoutCancel(ctx)
-}

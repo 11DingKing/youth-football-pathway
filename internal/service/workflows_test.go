@@ -352,3 +352,42 @@ func TestServicesPropagateCanceledContext(t *testing.T) {
 		t.Fatalf("competition get cancellation error = %v", err)
 	}
 }
+
+func TestRegisterAthleteAbortsOnCanceledContext(t *testing.T) {
+	env := newServiceEnvironment(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := env.athletes.Register(ctx, env.coach, service.RegisterAthleteInput{
+		RegistrationNo: "BJ-CANCEL", FullName: "Canceled Athlete",
+		BirthDate: time.Date(2012, 10, 2, 0, 0, 0, 0, time.UTC),
+		SchoolName: "School", GuardianName: "Guardian", Term: "2026-autumn", Attendance: 92,
+	}, "canceled-register")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("register on canceled context error = %v", err)
+	}
+	page, err := env.athletes.List(context.Background(), env.director, "", "BJ-CANCEL", 10, 0)
+	if err != nil {
+		t.Fatalf("list after canceled register: %v", err)
+	}
+	if page.Total != 0 {
+		t.Fatalf("canceled register persisted athlete: %#v", page)
+	}
+	events, err := env.audit.List(context.Background(), env.director, 20, 0)
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("canceled register persisted audit events: %#v", events)
+	}
+	retry, err := env.athletes.Register(context.Background(), env.coach, service.RegisterAthleteInput{
+		RegistrationNo: "BJ-CANCEL", FullName: "Retried Athlete",
+		BirthDate: time.Date(2012, 10, 2, 0, 0, 0, 0, time.UTC),
+		SchoolName: "School", GuardianName: "Guardian", Term: "2026-autumn", Attendance: 92,
+	}, "retry-register")
+	if err != nil {
+		t.Fatalf("retry register after canceled request: %v", err)
+	}
+	if retry.RegistrationNo != "BJ-CANCEL" || retry.Version != 1 {
+		t.Fatalf("retry athlete = %#v", retry)
+	}
+}

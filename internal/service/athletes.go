@@ -10,7 +10,6 @@ import (
 	"github.com/11DingKing/youth-football-pathway/internal/clock"
 	"github.com/11DingKing/youth-football-pathway/internal/domain"
 	"github.com/11DingKing/youth-football-pathway/internal/repository"
-	"github.com/11DingKing/youth-football-pathway/internal/requestctx"
 )
 
 type AthleteService struct {
@@ -69,8 +68,7 @@ func (s *AthleteService) Register(ctx context.Context, principal domain.Principa
 		return domain.Athlete{}, fmt.Errorf("register athlete: %w: term required", domain.ErrInvalid)
 	}
 	event := audit.Event(principal, "athlete.register", "athlete", requestID, map[string]any{"registration_no": athlete.RegistrationNo}, now)
-	persistenceContext := requestctx.ForPersistence(ctx)
-	return s.repo.CreateAthlete(persistenceContext, athlete, review, event)
+	return s.repo.CreateAthlete(ctx, athlete, review, event)
 }
 
 func (s *AthleteService) ReviewEducation(ctx context.Context, principal domain.Principal, athleteID int64, input EducationReviewInput, requestID string) (domain.EducationReview, error) {
