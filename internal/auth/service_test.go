@@ -62,6 +62,33 @@ func TestLoginAuthenticateAndLogout(t *testing.T) {
 	}
 }
 
+func TestLogoutInvalidatesHotSessionCache(t *testing.T) {
+	service, _, cleanup := setupAuth(t, 2*time.Hour)
+	defer cleanup()
+	ctx := context.Background()
+	result, err := service.Login(ctx, "director@example.test", "correct-password")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	// Prime the in-process fast path by authenticating repeatedly, mirroring a
+	// director browsing audit records before signing out.
+	for i := 0; i < 3; i++ {
+		if _, err := service.Authenticate(ctx, result.Token); err != nil {
+			t.Fatalf("authenticate #%d: %v", i+1, err)
+		}
+	}
+	principal, err := service.Authenticate(ctx, result.Token)
+	if err != nil {
+		t.Fatalf("authenticate before logout: %v", err)
+	}
+	if err := service.Logout(ctx, principal); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if _, err := service.Authenticate(ctx, result.Token); !errors.Is(err, domain.ErrExpired) {
+		t.Fatalf("after logout error = %v, want ErrExpired", err)
+	}
+}
+
 func TestSessionExpiresAtBoundary(t *testing.T) {
 	service, manual, cleanup := setupAuth(t, 30*time.Minute)
 	defer cleanup()

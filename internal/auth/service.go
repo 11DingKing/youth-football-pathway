@@ -117,7 +117,17 @@ func (s *Service) Logout(ctx context.Context, principal domain.Principal) error 
 	if principal.SessionID <= 0 {
 		return fmt.Errorf("logout: %w", domain.ErrUnauthorized)
 	}
-	return s.repo.RevokeSession(ctx, principal.SessionID, s.clock.Now())
+	err := s.repo.RevokeSession(ctx, principal.SessionID, s.clock.Now())
+	// Drop the in-process fast-path snapshot so the now-revoked token can no
+	// longer be served from cache before the next request hits the store.
+	s.sessionMu.Lock()
+	for hash, snapshot := range s.hotSessions {
+		if snapshot.Principal.SessionID == principal.SessionID {
+			delete(s.hotSessions, hash)
+		}
+	}
+	s.sessionMu.Unlock()
+	return err
 }
 
 func (s *Service) CleanupExpired(ctx context.Context) (int64, error) {
