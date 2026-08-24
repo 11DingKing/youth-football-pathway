@@ -92,7 +92,7 @@ func (s *Store) ListAthletes(ctx context.Context, filter repository.AthleteFilte
 
 func (s *Store) ReviewEducation(ctx context.Context, athleteID int64, term string, attendance int, status domain.EducationReviewStatus, notes string, reviewerID int64, now time.Time, audit domain.AuditEvent) (domain.EducationReview, error) {
 	var reviewID int64
-	err := s.inTxThen(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var centerID int64
 		if err := tx.QueryRowContext(ctx, `SELECT center_id FROM athletes WHERE id = ?`, athleteID).Scan(&centerID); err != nil {
 			return mapError("find athlete for education review", err)
@@ -119,8 +119,6 @@ func (s *Store) ReviewEducation(ctx context.Context, athleteID int64, term strin
 				return mapError("resolve education review", err)
 			}
 		}
-		return nil
-	}, func(tx *sql.Tx) error {
 		audit.ObjectID = athleteID
 		return insertAudit(ctx, tx, audit)
 	})

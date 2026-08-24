@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -297,5 +298,38 @@ func TestCanceledContextStopsRepositoryWork(t *testing.T) {
 	}
 	if _, err := store.ListAthletes(ctx, repository.AthleteFilter{CenterID: 1, Limit: 10}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("list error = %v", err)
+	}
+}
+
+func TestReviewEducationRollsBackWhenAuditFails(t *testing.T) {
+	store, _ := openStore(t)
+	user := bootstrapUser(t, store)
+	athlete := createAthleteFixture(t, store, user, "BJ-AUDIT")
+
+	// The audit service is unavailable: actor_id references a user that does not
+	// exist, so insertAudit violates the actor_id foreign key and fails.
+	brokenAudit := auditFixture(user, "education.review")
+	brokenAudit.ActorID = user.ID + 9999
+	if _, err := store.ReviewEducation(context.Background(), athlete.ID, "2026-autumn", 95,
+		domain.EducationApproved, "compliant", user.ID, testNow, brokenAudit); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("audit failure error = %v, want ErrConflict", err)
+	}
+
+	// The approved conclusion must not survive the audit failure. The pending
+	// review recorded at registration is the only row, so activation is blocked.
+	var status string
+	var reviewedBy sql.NullInt64
+	if err := store.db.QueryRow(`SELECT status, reviewed_by FROM education_reviews WHERE athlete_id = ? AND term = ?`,
+		athlete.ID, "2026-autumn").Scan(&status, &reviewedBy); err != nil {
+		t.Fatalf("load review: %v", err)
+	}
+	if status != string(domain.EducationPending) || reviewedBy.Valid {
+		t.Fatalf("review survived audit failure: status=%s reviewed_by=%v", status, reviewedBy)
+	}
+
+	_, err := store.TransitionAthlete(context.Background(), athlete.ID, user.CenterID,
+		domain.AthleteActive, athlete.Version, testNow, auditFixture(user, "athlete.transition"))
+	if !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("activation error = %v, want ErrInvalidState", err)
 	}
 }
