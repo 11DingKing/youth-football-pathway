@@ -288,6 +288,88 @@ func TestOutboxLeaseExpiresAndCanBeRecovered(t *testing.T) {
 	}
 }
 
+func TestOpenDisciplineCaseRollsBackWhenAuditWriteFails(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+	user := bootstrapUser(t, store)
+	athlete := createAthleteFixture(t, store, user, "BJ-CASE-AUDIT")
+	competition := domain.Competition{
+		HostCenterID: user.CenterID, Name: "Audit Fail Cup", AgeGroup: "U12",
+		RegistrationAt: testNow.Add(24 * time.Hour), StartsAt: testNow.Add(72 * time.Hour),
+		TeamCapacity: 4, Status: domain.CompetitionDraft, Version: 1,
+		CreatedAt: testNow, UpdatedAt: testNow,
+	}
+	created, err := store.CreateCompetition(ctx, competition, auditFixture(user, "competition.create"))
+	if err != nil {
+		t.Fatalf("create competition: %v", err)
+	}
+	if _, err := store.TransitionCompetition(ctx, created.ID, domain.CompetitionOpen, created.Version, testNow, auditFixture(user, "competition.open")); err != nil {
+		t.Fatalf("open competition: %v", err)
+	}
+	if _, err := store.RegisterCenter(ctx, created.ID, user.CenterID, "discipline-audit-key", user.ID, testNow, auditFixture(user, "competition.register")); err != nil {
+		t.Fatalf("register center: %v", err)
+	}
+
+	// Audit event references a non-existent actor so the audit write fails with a
+	// foreign-key violation. The case insert, athlete suspension, and registration
+	// freeze must all roll back together so eligibility stays unchanged.
+	brokenAudit := auditFixture(user, "discipline.open")
+	brokenAudit.ActorID = user.ID + 99999
+	brokenAudit.Metadata = `{"athlete_id":` + fmt.Sprintf("%d", athlete.ID) + `}`
+
+	caseItem := domain.DisciplineCase{
+		CenterID:      user.CenterID,
+		AthleteID:     athlete.ID,
+		CompetitionID: &created.ID,
+		Reason:        "audit rollback probe",
+		Status:        domain.CaseOpen,
+		OpenedBy:      user.ID,
+		Version:       1,
+		CreatedAt:     testNow,
+		UpdatedAt:     testNow,
+	}
+	if _, err := store.OpenDisciplineCase(ctx, caseItem, testNow, brokenAudit); err == nil {
+		t.Fatal("open discipline case with broken audit = nil error, want failure")
+	}
+
+	loaded, err := store.GetAthlete(ctx, athlete.ID)
+	if err != nil {
+		t.Fatalf("reload athlete after failed case: %v", err)
+	}
+	if loaded.Status != domain.AthletePending || loaded.Version != athlete.Version {
+		t.Fatalf("athlete eligibility changed: status=%s version=%d", loaded.Status, loaded.Version)
+	}
+
+	var cases int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM discipline_cases WHERE athlete_id = ?`, athlete.ID).Scan(&cases); err != nil {
+		t.Fatalf("count discipline cases: %v", err)
+	}
+	var auditEvents int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'discipline.open'`).Scan(&auditEvents); err != nil {
+		t.Fatalf("count audit events: %v", err)
+	}
+	var jobs int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox_jobs WHERE kind = 'discipline.opened'`).Scan(&jobs); err != nil {
+		t.Fatalf("count outbox jobs: %v", err)
+	}
+	var frozen int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM registrations WHERE competition_id = ? AND status = 'frozen'`, created.ID).Scan(&frozen); err != nil {
+		t.Fatalf("count frozen registrations: %v", err)
+	}
+	if cases != 0 || auditEvents != 0 || jobs != 0 || frozen != 0 {
+		t.Fatalf("partial state after failed audit: cases=%d audit=%d jobs=%d frozen=%d", cases, auditEvents, jobs, frozen)
+	}
+
+	// The confirmed registration must remain intact so the team stays entered.
+	var status string
+	if err := store.db.QueryRowContext(ctx, `SELECT status FROM registrations WHERE competition_id = ?`, created.ID).Scan(&status); err != nil {
+		t.Fatalf("read registration status: %v", err)
+	}
+	if domain.RegistrationStatus(status) != domain.RegistrationConfirmed {
+		t.Fatalf("registration status = %s, want confirmed", status)
+	}
+}
+
 func TestCanceledContextStopsRepositoryWork(t *testing.T) {
 	store, _ := openStore(t)
 	ctx, cancel := context.WithCancel(context.Background())

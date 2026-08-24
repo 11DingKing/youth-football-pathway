@@ -14,7 +14,7 @@ const caseColumns = `id, center_id, athlete_id, competition_id, reason, status, 
 
 func (s *Store) OpenDisciplineCase(ctx context.Context, item domain.DisciplineCase, now time.Time, audit domain.AuditEvent) (domain.DisciplineCase, error) {
 	var caseID int64
-	err := s.inTxThen(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		athlete, err := scanAthlete(tx.QueryRowContext(ctx, `SELECT `+athleteColumns+` FROM athletes WHERE id = ?`, item.AthleteID))
 		if err != nil {
 			return mapError("find athlete for discipline case", err)
@@ -62,8 +62,9 @@ func (s *Store) OpenDisciplineCase(ctx context.Context, item domain.DisciplineCa
 				return mapError("freeze competition registration", err)
 			}
 		}
-		return nil
-	}, func(tx *sql.Tx) error {
+		// Write the audit evidence and outbox job in the same transaction so that a
+		// failed audit write rolls back the case, suspension, and registration freeze
+		// and leaves every eligibility status untouched.
 		audit.ObjectID = caseID
 		if err := insertAudit(ctx, tx, audit); err != nil {
 			return err
